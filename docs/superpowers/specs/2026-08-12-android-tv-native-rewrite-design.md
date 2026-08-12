@@ -20,7 +20,7 @@ Bu doküman, uygulamanın **sadece Android TV** hedefli, **native Kotlin** ile, 
 - **Görsel yükleme:** Coil, düşük RAM cihazlar için bellek cache limiti ayarlı
 - **Video oynatıcı:** Media3 (ExoPlayer), HLS (m3u8)
 - **Yerel depolama:** DataStore (Favoriler, Ayarlar)
-- **Sayfalama:** Paging 3, cursor-based
+- **Sayfalama:** Paging 3, gizli endpoint'in kendi sayfa numarasıyla (Laravel-tarzı `current_page`/`next_page_url`) — ayrı bir cursor şeması gerekmiyor
 - **Chat:** OkHttp WebSocket ile Pusher protokolüne bağlanma (public app key: `32cbd69e4b950bf97679`, salt-okunur, login gerekmiyor)
 
 ## API Kaynakları (doğrulandı)

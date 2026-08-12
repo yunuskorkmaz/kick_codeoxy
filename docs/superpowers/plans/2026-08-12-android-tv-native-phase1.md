@@ -4,9 +4,9 @@
 
 **Goal:** Stand up the native Android TV project (Gradle/Kotlin/Compose for TV) with a working end-to-end slice: app launches into a D-pad rail, shows a paginated live-channel grid on the Home screen, and can navigate into a Channel Profile and a basic live player (no chat/emotes yet — that's Phase 2).
 
-**Architecture:** MVVM + Repository. Retrofit/OkHttp talk to Kick's official `/public/v2/*` API (OAuth2.1 AppAccessToken, client-credentials, no user login) and to undocumented `/api/v1,v2/*` endpoints (no auth) for channel detail. ViewModels expose `StateFlow<UiState<T>>`; Compose screens collect and render. Paging 3 drives the Home grid's infinite scroll.
+**Architecture:** MVVM + Repository. Retrofit/OkHttp talk **only** to Kick's undocumented web endpoints (`kick.com/stream/featured-livestreams/{lang}`, `kick.com/api/v1/channels/{slug}`) — no OAuth, no developer app registration, no credentials of any kind. ViewModels expose `StateFlow<UiState<T>>`; Compose screens collect and render. Paging 3 drives the Home grid's infinite scroll using the endpoint's native Laravel-style pagination (`current_page` / `next_page_url`).
 
-**Tech Stack:** Kotlin, Jetpack Compose for TV (`androidx.tv:tv-material`, `androidx.tv:tv-foundation`), Retrofit2 + OkHttp3 + kotlinx.serialization, Coil3 (Compose), Media3 (ExoPlayer) for the basic live player, Paging 3, Hilt for DI, JUnit4 + Turbine + MockWebServer for tests.
+**Tech Stack:** Kotlin, Jetpack Compose for TV (`androidx.tv:tv-material`, `androidx.tv:tv-foundation`), Retrofit2 + OkHttp3 + kotlinx.serialization, Coil3 (Compose), Media3 (ExoPlayer) for the basic live player, Paging 3, Hilt for DI, JUnit4 + MockK + Turbine + MockWebServer for tests.
 
 ## Global Constraints
 
@@ -14,7 +14,8 @@
 - Every screen must be fully D-pad navigable — no element that only responds to touch/click without a focus state.
 - Focus indicator is border + glow only — **no scale/transform animation** (perf constraint for low-RAM TV boxes), per design spec.
 - Colors are fixed tokens from the design spec: background `#0B0E0F`, surface `#14171A`, elevated surface `#1E2225`, accent `#53FC18`, accent-on-text `#0B0E0F`, text primary `#F5F5F5`, text secondary `#9BA1A6`, live-red `#FF3B30`.
-- Undocumented endpoint calls (`/api/v1,v2/*`) must fail soft: catch, log, return empty/null — never crash the screen. Official API failures show a retry UI (per design spec's error-handling section).
+- **No OAuth, no official `/public/v2/*` API, no developer app credentials of any kind** — this was explicitly rejected by the user. All network calls go through unauthenticated web endpoints only.
+- Undocumented endpoint calls must fail soft: catch, log, return empty/null — never crash the screen. This applies to every network call in this phase, since every data source is an undocumented endpoint.
 - No feature flags, no speculative abstraction for endpoints/screens not in this phase's scope.
 
 ---
@@ -43,15 +44,10 @@ app/
           UiState.kt
           FocusBorderModifier.kt
       network/
-        KickOfficialApi.kt
         KickWebApi.kt
         dto/
           LivestreamsResponse.kt
-          CategoriesResponse.kt
           ChannelDto.kt
-        auth/
-          AppAccessTokenAuthenticator.kt
-          TokenProvider.kt
       data/
         channels/
           ChannelsRepository.kt
@@ -77,10 +73,9 @@ app/
       feature/home/HomeViewModelTest.kt
       feature/home/LiveChannelsPagingSourceTest.kt
       feature/profile/ProfileViewModelTest.kt
-      network/auth/AppAccessTokenAuthenticatorTest.kt
 ```
 
-Rationale: `network/` owns wire format (DTOs, Retrofit interfaces, auth), `data/` owns domain repositories that map DTOs → domain models, `feature/<name>/` owns one screen's ViewModel + Composables. `core/` holds cross-cutting theme/UI helpers used by every feature. This mirrors the design spec's Repository → ViewModel → Compose flow and keeps each file single-responsibility.
+Rationale: `network/` owns wire format (DTOs, Retrofit interface), `data/` owns domain repositories that map DTOs → domain models, `feature/<name>/` owns one screen's ViewModel + Composables. `core/` holds cross-cutting theme/UI helpers used by every feature. This mirrors the design spec's Repository → ViewModel → Compose flow and keeps each file single-responsibility.
 
 ---
 
@@ -133,6 +128,7 @@ junit = "4.13.2"
 mockwebserver = "4.12.0"
 turbine = "1.2.0"
 coroutinesTest = "1.9.0"
+mockk = "1.13.13"
 
 [libraries]
 androidx-tv-material = { module = "androidx.tv:tv-material", version.ref = "tvMaterial" }
@@ -152,11 +148,13 @@ hilt-compiler = { module = "com.google.dagger:hilt-android-compiler", version.re
 hilt-navigation-compose = { module = "androidx.hilt:hilt-navigation-compose", version = "1.2.0" }
 paging-runtime = { module = "androidx.paging:paging-runtime", version.ref = "pagingCompose" }
 paging-compose = { module = "androidx.paging:paging-compose", version.ref = "pagingCompose" }
+paging-testing = { module = "androidx.paging:paging-testing", version.ref = "pagingCompose" }
 lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycleViewmodelCompose" }
 junit = { module = "junit:junit", version.ref = "junit" }
 mockwebserver = { module = "com.squareup.okhttp3:mockwebserver", version.ref = "mockwebserver" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutinesTest" }
+mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
@@ -280,6 +278,8 @@ dependencies {
     testImplementation(libs.mockwebserver)
     testImplementation(libs.turbine)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.mockk)
+    testImplementation(libs.paging.testing)
 }
 ```
 
@@ -378,7 +378,7 @@ import dagger.hilt.android.HiltAndroidApp
 class KickTvApplication : Application()
 ```
 
-- [ ] **Step 11: Write `MainActivity.kt` (empty scaffold, replaced in Task 4)**
+- [ ] **Step 11: Write `MainActivity.kt` (empty scaffold, replaced in Task 8)**
 
 ```kotlin
 package com.codeoxy.kicktv
@@ -425,215 +425,21 @@ git commit -m "Scaffold Android TV project with Compose for TV, Hilt, theme toke
 
 ---
 
-## Task 2: Network layer — official API auth (AppAccessToken)
-
-**Files:**
-- Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/network/auth/TokenProvider.kt`
-- Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/network/auth/AppAccessTokenAuthenticator.kt`
-- Test: `app/app/src/test/kotlin/com/codeoxy/kicktv/network/auth/AppAccessTokenAuthenticatorTest.kt`
-
-**Interfaces:**
-- Consumes: nothing (leaf component)
-- Produces: `TokenProvider` interface with `suspend fun getToken(forceRefresh: Boolean = false): String`, used by `NetworkModule` (Task 3) to build an OkHttp `Authenticator`/interceptor.
-
-Kick's official API uses OAuth2.1 client-credentials grant against `https://id.kick.com/oauth/token` to mint an App Access Token (no user login). This task builds the token fetch/cache logic in isolation, tested with MockWebServer so no real credentials are needed yet. The actual `clientId`/`clientSecret` are read from `local.properties` (gitignored) — Task 2 stubs test doubles that never touch the real values.
-
-- [ ] **Step 1: Write the failing test**
-
-```kotlin
-package com.codeoxy.kicktv.network.auth
-
-import kotlinx.coroutines.test.runTest
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Before
-import org.junit.Test
-
-class AppAccessTokenAuthenticatorTest {
-    private lateinit var server: MockWebServer
-
-    @Before
-    fun setUp() {
-        server = MockWebServer()
-        server.start()
-    }
-
-    @After
-    fun tearDown() {
-        server.shutdown()
-    }
-
-    @Test
-    fun `fetches and caches token on first call`() = runTest {
-        server.enqueue(
-            MockResponse().setBody(
-                """{"access_token":"abc123","expires_in":3600,"token_type":"Bearer"}"""
-            ).setResponseCode(200)
-        )
-
-        val provider = OAuthTokenProvider(
-            tokenUrl = server.url("/oauth/token").toString(),
-            clientId = "test-client",
-            clientSecret = "test-secret",
-        )
-
-        val token = provider.getToken()
-
-        assertEquals("abc123", token)
-        assertEquals(1, server.requestCount)
-    }
-
-    @Test
-    fun `reuses cached token without new network call`() = runTest {
-        server.enqueue(
-            MockResponse().setBody(
-                """{"access_token":"abc123","expires_in":3600,"token_type":"Bearer"}"""
-            ).setResponseCode(200)
-        )
-
-        val provider = OAuthTokenProvider(
-            tokenUrl = server.url("/oauth/token").toString(),
-            clientId = "test-client",
-            clientSecret = "test-secret",
-        )
-
-        provider.getToken()
-        val second = provider.getToken()
-
-        assertEquals("abc123", second)
-        assertEquals(1, server.requestCount)
-    }
-
-    @Test
-    fun `forceRefresh bypasses cache`() = runTest {
-        server.enqueue(
-            MockResponse().setBody(
-                """{"access_token":"abc123","expires_in":3600,"token_type":"Bearer"}"""
-            ).setResponseCode(200)
-        )
-        server.enqueue(
-            MockResponse().setBody(
-                """{"access_token":"xyz789","expires_in":3600,"token_type":"Bearer"}"""
-            ).setResponseCode(200)
-        )
-
-        val provider = OAuthTokenProvider(
-            tokenUrl = server.url("/oauth/token").toString(),
-            clientId = "test-client",
-            clientSecret = "test-secret",
-        )
-
-        provider.getToken()
-        val refreshed = provider.getToken(forceRefresh = true)
-
-        assertEquals("xyz789", refreshed)
-        assertEquals(2, server.requestCount)
-    }
-}
-```
-
-- [ ] **Step 2: Run test to verify it fails**
-
-Run: `cd "D:\Code\kick-codeoxy-native\app" && ./gradlew.bat :app:testDebugUnitTest --tests "com.codeoxy.kicktv.network.auth.AppAccessTokenAuthenticatorTest"`
-Expected: FAIL — `OAuthTokenProvider` unresolved reference
-
-- [ ] **Step 3: Write `TokenProvider.kt`**
-
-```kotlin
-package com.codeoxy.kicktv.network.auth
-
-interface TokenProvider {
-    suspend fun getToken(forceRefresh: Boolean = false): String
-}
-```
-
-- [ ] **Step 4: Write `AppAccessTokenAuthenticator.kt` (contains `OAuthTokenProvider`)**
-
-```kotlin
-package com.codeoxy.kicktv.network.auth
-
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import okhttp3.FormBody
-import okhttp3.OkHttpClient
-import okhttp3.Request
-
-@Serializable
-private data class TokenResponse(
-    val access_token: String,
-    val expires_in: Long,
-    val token_type: String,
-)
-
-class OAuthTokenProvider(
-    private val tokenUrl: String,
-    private val clientId: String,
-    private val clientSecret: String,
-    private val client: OkHttpClient = OkHttpClient(),
-) : TokenProvider {
-
-    private val mutex = Mutex()
-    private var cachedToken: String? = null
-    private var expiresAtMillis: Long = 0L
-
-    override suspend fun getToken(forceRefresh: Boolean): String = mutex.withLock {
-        val now = System.currentTimeMillis()
-        val cached = cachedToken
-        if (!forceRefresh && cached != null && now < expiresAtMillis) {
-            return@withLock cached
-        }
-        val body = FormBody.Builder()
-            .add("grant_type", "client_credentials")
-            .add("client_id", clientId)
-            .add("client_secret", clientSecret)
-            .build()
-        val request = Request.Builder().url(tokenUrl).post(body).build()
-
-        client.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            val parsed = Json { ignoreUnknownKeys = true }.decodeFromString<TokenResponse>(raw)
-            cachedToken = parsed.access_token
-            // Refresh 60s before actual expiry to avoid races with in-flight requests.
-            expiresAtMillis = now + (parsed.expires_in * 1000) - 60_000
-            parsed.access_token
-        }
-    }
-}
-```
-
-- [ ] **Step 5: Run test to verify it passes**
-
-Run: `cd "D:\Code\kick-codeoxy-native\app" && ./gradlew.bat :app:testDebugUnitTest --tests "com.codeoxy.kicktv.network.auth.AppAccessTokenAuthenticatorTest"`
-Expected: PASS (3 tests)
-
-- [ ] **Step 6: Commit**
-
-```bash
-cd "D:\Code\kick-codeoxy-native\app"
-git add app/src/main/kotlin/com/codeoxy/kicktv/network/auth app/src/test/kotlin/com/codeoxy/kicktv/network/auth
-git commit -m "Add OAuth client-credentials token provider with cache"
-```
-
----
-
-## Task 3: Network layer — Retrofit clients, DTOs, DI wiring
+## Task 2: Network layer — Retrofit client, DTOs, DI wiring
 
 **Files:**
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/network/dto/LivestreamsResponse.kt`
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/network/dto/ChannelDto.kt`
-- Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/network/KickOfficialApi.kt`
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/network/KickWebApi.kt`
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/di/NetworkModule.kt`
 
 **Interfaces:**
-- Consumes: `TokenProvider` (Task 2)
-- Produces: `KickOfficialApi.getLivestreams(...)`, `KickWebApi.getChannel(slug): ChannelDto`, injectable via Hilt (`@OfficialRetrofit`/`@WebRetrofit` qualifiers) — used by `ChannelsRepository` (Task 4).
+- Consumes: nothing (leaf component)
+- Produces: `KickWebApi.getFeaturedLivestreams(lang, page): LivestreamsResponse`, `KickWebApi.getChannel(slug): ChannelDto`, injectable via Hilt — used by `ChannelsRepository` (Task 3).
 
-DTOs model only the fields the design spec's screens need (thumbnail, viewer_count, title, category, broadcaster, playback_url, followers_count) — not the full Kick response shape, per YAGNI.
+No auth of any kind — every request is a plain unauthenticated GET against `kick.com`'s public web endpoints, matching what the old Flutter app did (`kick.com/stream/featured-livestreams/tr`, `kick.com/api/v1/channels/{slug}`). DTOs model only the fields the design spec's screens need — not the full Kick response shape, per YAGNI.
+
+Pagination shape (`current_page`/`next_page_url`/`data`) is confirmed from the old Flutter app's `LiveChannelResponse` model (`kick_codeoxy/lib/src/model/live_channel_model.dart`).
 
 - [ ] **Step 1: Write `LivestreamsResponse.kt`**
 
@@ -644,29 +450,40 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class LivestreamsResponse(
+    val current_page: Int = 1,
     val data: List<LivestreamDto> = emptyList(),
+    val next_page_url: String? = null,
 )
 
 @Serializable
 data class LivestreamDto(
-    val broadcaster_user_id: Long,
     val slug: String,
-    val stream_title: String,
-    val viewer_count: Int,
-    val thumbnail: String? = null,
-    val category: CategoryDto? = null,
-    val channel: BroadcasterDto? = null,
+    val session_title: String? = null,
+    val viewer_count: Int = 0,
+    val thumbnail: ThumbnailDto? = null,
+    val channel: LivestreamChannelDto? = null,
+    val categories: List<CategoryDto> = emptyList(),
 )
 
 @Serializable
-data class BroadcasterDto(
+data class ThumbnailDto(
+    val src: String? = null,
+)
+
+@Serializable
+data class LivestreamChannelDto(
+    val slug: String,
+    val user: LivestreamUserDto? = null,
+)
+
+@Serializable
+data class LivestreamUserDto(
     val username: String,
-    val profile_picture: String? = null,
+    val profile_pic: String? = null,
 )
 
 @Serializable
 data class CategoryDto(
-    val id: Int,
     val name: String,
 )
 ```
@@ -682,7 +499,7 @@ import kotlinx.serialization.Serializable
 data class ChannelDto(
     val slug: String,
     val playback_url: String? = null,
-    val followers_count: Int = 0,
+    val followersCount: Int = 0,
     val user: ChannelUserDto? = null,
     val banner_image: BannerImageDto? = null,
     val livestream: LivestreamStatusDto? = null,
@@ -707,124 +524,65 @@ data class LivestreamStatusDto(
 )
 ```
 
-- [ ] **Step 3: Write `KickOfficialApi.kt`**
-
-```kotlin
-package com.codeoxy.kicktv.network
-
-import com.codeoxy.kicktv.network.dto.LivestreamsResponse
-import retrofit2.http.GET
-import retrofit2.http.Query
-
-interface KickOfficialApi {
-    @GET("public/v2/livestreams")
-    suspend fun getLivestreams(
-        @Query("category_id") categoryId: Int? = null,
-        @Query("limit") limit: Int = 20,
-        @Query("cursor") cursor: String? = null,
-    ): LivestreamsResponse
-}
-```
-
-- [ ] **Step 4: Write `KickWebApi.kt`**
+- [ ] **Step 3: Write `KickWebApi.kt`**
 
 ```kotlin
 package com.codeoxy.kicktv.network
 
 import com.codeoxy.kicktv.network.dto.ChannelDto
+import com.codeoxy.kicktv.network.dto.LivestreamsResponse
 import retrofit2.http.GET
 import retrofit2.http.Path
+import retrofit2.http.Query
 
 interface KickWebApi {
+    @GET("stream/featured-livestreams/{lang}")
+    suspend fun getFeaturedLivestreams(
+        @Path("lang") lang: String = "tr",
+        @Query("page") page: Int = 1,
+    ): LivestreamsResponse
+
     @GET("api/v1/channels/{slug}")
     suspend fun getChannel(@Path("slug") slug: String): ChannelDto
 }
 ```
 
-- [ ] **Step 5: Write `NetworkModule.kt`**
+- [ ] **Step 4: Write `NetworkModule.kt`**
 
 ```kotlin
 package com.codeoxy.kicktv.di
 
-import com.codeoxy.kicktv.network.KickOfficialApi
 import com.codeoxy.kicktv.network.KickWebApi
-import com.codeoxy.kicktv.network.auth.OAuthTokenProvider
-import com.codeoxy.kicktv.network.auth.TokenProvider
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
-import javax.inject.Qualifier
+import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import javax.inject.Singleton
 
-@Qualifier
-@Retention(AnnotationRetention.BINARY)
-annotation class OfficialApi
-
-@Qualifier
-@Retention(AnnotationRetention.BINARY)
-annotation class WebApi
-
-private const val OFFICIAL_BASE_URL = "https://api.kick.com/"
 private const val WEB_BASE_URL = "https://kick.com/"
-// Replace with real values from a non-committed source before release.
-private const val OAUTH_TOKEN_URL = "https://id.kick.com/oauth/token"
-private const val CLIENT_ID = "REPLACE_ME"
-private const val CLIENT_SECRET = "REPLACE_ME"
 
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
-    @Provides
-    @Singleton
-    fun provideTokenProvider(): TokenProvider =
-        OAuthTokenProvider(OAUTH_TOKEN_URL, CLIENT_ID, CLIENT_SECRET)
-
-    @Provides
-    @Singleton
-    @OfficialApi
-    fun provideOfficialOkHttp(tokenProvider: TokenProvider): OkHttpClient =
-        OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                val token = runBlocking { tokenProvider.getToken() }
-                val request = chain.request().newBuilder()
-                    .addHeader("Authorization", "Bearer $token")
-                    .build()
-                chain.proceed(request)
-            }
-            .addInterceptor(HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC })
-            .build()
-
-    @Provides
-    @Singleton
-    @WebApi
-    fun provideWebOkHttp(): OkHttpClient =
-        OkHttpClient.Builder()
-            .addInterceptor(HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC })
-            .build()
-
     private val json = Json { ignoreUnknownKeys = true }
 
     @Provides
     @Singleton
-    fun provideKickOfficialApi(@OfficialApi client: OkHttpClient): KickOfficialApi =
-        Retrofit.Builder()
-            .baseUrl(OFFICIAL_BASE_URL)
-            .client(client)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+    fun provideOkHttpClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .addInterceptor(HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC })
             .build()
-            .create(KickOfficialApi::class.java)
 
     @Provides
     @Singleton
-    fun provideKickWebApi(@WebApi client: OkHttpClient): KickWebApi =
+    fun provideKickWebApi(client: OkHttpClient): KickWebApi =
         Retrofit.Builder()
             .baseUrl(WEB_BASE_URL)
             .client(client)
@@ -834,26 +592,22 @@ object NetworkModule {
 }
 ```
 
-Note the `asConverterFactory` extension requires `import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory` — add it to the imports.
-
-- [ ] **Step 6: Add missing import and verify compile**
-
-Add `import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory` to the top of `NetworkModule.kt`.
+- [ ] **Step 5: Verify compile**
 
 Run: `cd "D:\Code\kick-codeoxy-native\app" && ./gradlew.bat :app:compileDebugKotlin`
 Expected: `BUILD SUCCESSFUL`
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 cd "D:\Code\kick-codeoxy-native\app"
 git add app/src/main/kotlin/com/codeoxy/kicktv/network app/src/main/kotlin/com/codeoxy/kicktv/di
-git commit -m "Add Retrofit clients and DTOs for official and web Kick APIs"
+git commit -m "Add Retrofit client and DTOs for Kick's unauthenticated web endpoints"
 ```
 
 ---
 
-## Task 4: Channels repository + domain model
+## Task 3: Channels repository + domain model
 
 **Files:**
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/data/channels/Channel.kt`
@@ -862,68 +616,63 @@ git commit -m "Add Retrofit clients and DTOs for official and web Kick APIs"
 - Test: `app/app/src/test/kotlin/com/codeoxy/kicktv/data/channels/ChannelsRepositoryTest.kt`
 
 **Interfaces:**
-- Consumes: `KickOfficialApi`, `KickWebApi` (Task 3)
+- Consumes: `KickWebApi` (Task 2)
 - Produces:
   - `data class LiveChannel(val slug: String, val title: String, val viewerCount: Int, val thumbnailUrl: String?, val categoryName: String?, val broadcasterName: String, val broadcasterAvatarUrl: String?)`
   - `data class ChannelDetail(val slug: String, val username: String, val avatarUrl: String?, val bannerUrl: String?, val followersCount: Int, val isLive: Boolean, val liveViewerCount: Int, val liveTitle: String?, val playbackUrl: String?)`
-  - `class ChannelsRepository { suspend fun getLivestreams(categoryId: Int?, cursor: String?): LivestreamsPage; suspend fun getChannelDetail(slug: String): ChannelDetail? }`
-  - `data class LivestreamsPage(val channels: List<LiveChannel>, val nextCursor: String?)`
-  - Used by `HomeViewModel`/`LiveChannelsPagingSource` and `ProfileViewModel` (Tasks 5–7).
+  - `class ChannelsRepository { suspend fun getLivestreams(page: Int): LivestreamsPage; suspend fun getChannelDetail(slug: String): ChannelDetail? }`
+  - `data class LivestreamsPage(val channels: List<LiveChannel>, val nextPage: Int?)`
+  - Used by `HomeViewModel`/`LiveChannelsPagingSource` and `ProfileViewModel` (Tasks 4–6).
 
-`getChannelDetail` returns `null` on any exception (fail-soft for the undocumented endpoint), per the Global Constraints.
+Both methods return fail-soft: `getLivestreams` returns an empty page on any exception, `getChannelDetail` returns `null` — every endpoint here is undocumented, per the Global Constraints.
 
 - [ ] **Step 1: Write the failing test**
 
 ```kotlin
 package com.codeoxy.kicktv.data.channels
 
-import com.codeoxy.kicktv.network.KickOfficialApi
 import com.codeoxy.kicktv.network.KickWebApi
-import com.codeoxy.kicktv.network.dto.BroadcasterDto
 import com.codeoxy.kicktv.network.dto.CategoryDto
 import com.codeoxy.kicktv.network.dto.ChannelDto
 import com.codeoxy.kicktv.network.dto.ChannelUserDto
+import com.codeoxy.kicktv.network.dto.LivestreamChannelDto
 import com.codeoxy.kicktv.network.dto.LivestreamDto
+import com.codeoxy.kicktv.network.dto.LivestreamUserDto
 import com.codeoxy.kicktv.network.dto.LivestreamsResponse
+import com.codeoxy.kicktv.network.dto.ThumbnailDto
+import io.mockk.coEvery
+import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
-
-private class FakeOfficialApi(
-    private val response: LivestreamsResponse,
-) : KickOfficialApi {
-    override suspend fun getLivestreams(categoryId: Int?, limit: Int, cursor: String?) = response
-}
-
-private class ThrowingWebApi : KickWebApi {
-    override suspend fun getChannel(slug: String): ChannelDto = throw java.io.IOException("boom")
-}
-
-private class FakeWebApi(private val dto: ChannelDto) : KickWebApi {
-    override suspend fun getChannel(slug: String): ChannelDto = dto
-}
 
 class ChannelsRepositoryTest {
 
     @Test
-    fun `maps livestreams DTO into domain LiveChannel list`() = runTest {
-        val dto = LivestreamsResponse(
+    fun `maps livestreams DTO into domain LiveChannel list with next page`() = runTest {
+        val api = mockk<KickWebApi>()
+        coEvery { api.getFeaturedLivestreams(lang = "tr", page = 1) } returns LivestreamsResponse(
+            current_page = 1,
+            next_page_url = "https://kick.com/stream/featured-livestreams/tr?page=2",
             data = listOf(
                 LivestreamDto(
-                    broadcaster_user_id = 1,
                     slug = "elraenn",
-                    stream_title = "Ranked climb",
+                    session_title = "Ranked climb",
                     viewer_count = 1800,
-                    thumbnail = "https://img/thumb.jpg",
-                    category = CategoryDto(id = 10, name = "Valorant"),
-                    channel = BroadcasterDto(username = "elraenn", profile_picture = "https://img/avatar.jpg"),
+                    thumbnail = ThumbnailDto(src = "https://img/thumb.jpg"),
+                    channel = LivestreamChannelDto(
+                        slug = "elraenn",
+                        user = LivestreamUserDto(username = "elraenn", profile_pic = "https://img/avatar.jpg"),
+                    ),
+                    categories = listOf(CategoryDto(name = "Valorant")),
                 )
-            )
+            ),
         )
-        val repo = ChannelsRepository(FakeOfficialApi(dto), ThrowingWebApi())
+        val repo = ChannelsRepository(api)
 
-        val page = repo.getLivestreams(categoryId = null, cursor = null)
+        val page = repo.getLivestreams(page = 1)
 
         assertEquals(1, page.channels.size)
         val channel = page.channels.first()
@@ -932,11 +681,42 @@ class ChannelsRepositoryTest {
         assertEquals(1800, channel.viewerCount)
         assertEquals("Valorant", channel.categoryName)
         assertEquals("elraenn", channel.broadcasterName)
+        assertEquals(2, page.nextPage)
+    }
+
+    @Test
+    fun `getLivestreams returns nextPage null when no next_page_url`() = runTest {
+        val api = mockk<KickWebApi>()
+        coEvery { api.getFeaturedLivestreams(lang = "tr", page = 3) } returns LivestreamsResponse(
+            current_page = 3,
+            next_page_url = null,
+            data = emptyList(),
+        )
+        val repo = ChannelsRepository(api)
+
+        val page = repo.getLivestreams(page = 3)
+
+        assertTrue(page.channels.isEmpty())
+        assertNull(page.nextPage)
+    }
+
+    @Test
+    fun `getLivestreams returns empty page when api throws`() = runTest {
+        val api = mockk<KickWebApi>()
+        coEvery { api.getFeaturedLivestreams(lang = "tr", page = 1) } throws java.io.IOException("boom")
+        val repo = ChannelsRepository(api)
+
+        val page = repo.getLivestreams(page = 1)
+
+        assertTrue(page.channels.isEmpty())
+        assertNull(page.nextPage)
     }
 
     @Test
     fun `getChannelDetail returns null when web endpoint throws`() = runTest {
-        val repo = ChannelsRepository(FakeOfficialApi(LivestreamsResponse()), ThrowingWebApi())
+        val api = mockk<KickWebApi>()
+        coEvery { api.getChannel("elraenn") } throws java.io.IOException("boom")
+        val repo = ChannelsRepository(api)
 
         val result = repo.getChannelDetail("elraenn")
 
@@ -945,13 +725,14 @@ class ChannelsRepositoryTest {
 
     @Test
     fun `getChannelDetail maps DTO into domain ChannelDetail`() = runTest {
-        val dto = ChannelDto(
+        val api = mockk<KickWebApi>()
+        coEvery { api.getChannel("elraenn") } returns ChannelDto(
             slug = "elraenn",
             playback_url = "https://stream/playlist.m3u8",
-            followers_count = 412000,
+            followersCount = 412000,
             user = ChannelUserDto(username = "elraenn", profile_pic = "https://img/avatar.jpg"),
         )
-        val repo = ChannelsRepository(FakeOfficialApi(LivestreamsResponse()), FakeWebApi(dto))
+        val repo = ChannelsRepository(api)
 
         val result = repo.getChannelDetail("elraenn")
 
@@ -965,7 +746,7 @@ class ChannelsRepositoryTest {
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `cd "D:\Code\kick-codeoxy-native\app" && ./gradlew.bat :app:testDebugUnitTest --tests "com.codeoxy.kicktv.data.channels.ChannelsRepositoryTest"`
-Expected: FAIL — `ChannelsRepository`, `LiveChannel`, `ChannelDetail` unresolved
+Expected: FAIL — `ChannelsRepository`, `LiveChannel`, `ChannelDetail`, `LivestreamsPage` unresolved
 
 - [ ] **Step 3: Write `Channel.kt`**
 
@@ -996,7 +777,7 @@ data class ChannelDetail(
 
 data class LivestreamsPage(
     val channels: List<LiveChannel>,
-    val nextCursor: String?,
+    val nextPage: Int?,
 )
 ```
 
@@ -1006,42 +787,49 @@ data class LivestreamsPage(
 package com.codeoxy.kicktv.data.channels
 
 import android.util.Log
-import com.codeoxy.kicktv.network.KickOfficialApi
 import com.codeoxy.kicktv.network.KickWebApi
 import com.codeoxy.kicktv.network.dto.ChannelDto
 import com.codeoxy.kicktv.network.dto.LivestreamDto
 import javax.inject.Inject
 
+private const val TAG = "ChannelsRepository"
+
 class ChannelsRepository @Inject constructor(
-    private val officialApi: KickOfficialApi,
-    private val webApi: KickWebApi,
+    private val api: KickWebApi,
 ) {
-    suspend fun getLivestreams(categoryId: Int?, cursor: String?): LivestreamsPage {
-        val response = officialApi.getLivestreams(categoryId = categoryId, cursor = cursor)
-        return LivestreamsPage(
+    suspend fun getLivestreams(page: Int): LivestreamsPage = try {
+        val response = api.getFeaturedLivestreams(lang = "tr", page = page)
+        LivestreamsPage(
             channels = response.data.map { it.toDomain() },
-            // Official API cursor is not present in the DTO's top level in this phase's minimal
-            // shape; pagination wiring is completed in Task 5's paging source using page-size heuristics.
-            nextCursor = null,
+            nextPage = extractPageNumber(response.next_page_url),
         )
+    } catch (e: Exception) {
+        Log.w(TAG, "Failed to load livestreams page $page", e)
+        LivestreamsPage(channels = emptyList(), nextPage = null)
     }
 
     suspend fun getChannelDetail(slug: String): ChannelDetail? = try {
-        webApi.getChannel(slug).toDomain()
+        api.getChannel(slug).toDomain()
     } catch (e: Exception) {
-        Log.w("ChannelsRepository", "Failed to load channel detail for $slug", e)
+        Log.w(TAG, "Failed to load channel detail for $slug", e)
         null
     }
 }
 
+private fun extractPageNumber(nextPageUrl: String?): Int? {
+    if (nextPageUrl == null) return null
+    val match = Regex("[?&]page=(\\d+)").find(nextPageUrl) ?: return null
+    return match.groupValues[1].toIntOrNull()
+}
+
 private fun LivestreamDto.toDomain() = LiveChannel(
     slug = slug,
-    title = stream_title,
+    title = session_title ?: "",
     viewerCount = viewer_count,
-    thumbnailUrl = thumbnail,
-    categoryName = category?.name,
-    broadcasterName = channel?.username ?: slug,
-    broadcasterAvatarUrl = channel?.profile_picture,
+    thumbnailUrl = thumbnail?.src,
+    categoryName = categories.firstOrNull()?.name,
+    broadcasterName = channel?.user?.username ?: slug,
+    broadcasterAvatarUrl = channel?.user?.profile_pic,
 )
 
 private fun ChannelDto.toDomain() = ChannelDetail(
@@ -1049,7 +837,7 @@ private fun ChannelDto.toDomain() = ChannelDetail(
     username = user?.username ?: slug,
     avatarUrl = user?.profile_pic,
     bannerUrl = banner_image?.url,
-    followersCount = followers_count,
+    followersCount = followersCount,
     isLive = livestream?.is_live ?: false,
     liveViewerCount = livestream?.viewer_count ?: 0,
     liveTitle = livestream?.session_title,
@@ -1063,7 +851,6 @@ private fun ChannelDto.toDomain() = ChannelDetail(
 package com.codeoxy.kicktv.di
 
 import com.codeoxy.kicktv.data.channels.ChannelsRepository
-import com.codeoxy.kicktv.network.KickOfficialApi
 import com.codeoxy.kicktv.network.KickWebApi
 import dagger.Module
 import dagger.Provides
@@ -1077,29 +864,27 @@ object RepositoryModule {
 
     @Provides
     @Singleton
-    fun provideChannelsRepository(
-        officialApi: KickOfficialApi,
-        webApi: KickWebApi,
-    ): ChannelsRepository = ChannelsRepository(officialApi, webApi)
+    fun provideChannelsRepository(api: KickWebApi): ChannelsRepository =
+        ChannelsRepository(api)
 }
 ```
 
 - [ ] **Step 6: Run test to verify it passes**
 
 Run: `cd "D:\Code\kick-codeoxy-native\app" && ./gradlew.bat :app:testDebugUnitTest --tests "com.codeoxy.kicktv.data.channels.ChannelsRepositoryTest"`
-Expected: PASS (3 tests)
+Expected: PASS (5 tests)
 
 - [ ] **Step 7: Commit**
 
 ```bash
 cd "D:\Code\kick-codeoxy-native\app"
 git add app/src/main/kotlin/com/codeoxy/kicktv/data app/src/main/kotlin/com/codeoxy/kicktv/di/RepositoryModule.kt app/src/test/kotlin/com/codeoxy/kicktv/data
-git commit -m "Add ChannelsRepository mapping DTOs to domain models, fail-soft on web API"
+git commit -m "Add ChannelsRepository mapping DTOs to domain models, fail-soft everywhere"
 ```
 
 ---
 
-## Task 5: Home screen paging source + ViewModel
+## Task 4: Home screen paging source + ViewModel
 
 **Files:**
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/feature/home/LiveChannelsPagingSource.kt`
@@ -1109,13 +894,13 @@ git commit -m "Add ChannelsRepository mapping DTOs to domain models, fail-soft o
 - Test: `app/app/src/test/kotlin/com/codeoxy/kicktv/feature/home/HomeViewModelTest.kt`
 
 **Interfaces:**
-- Consumes: `ChannelsRepository.getLivestreams` (Task 4)
+- Consumes: `ChannelsRepository.getLivestreams` (Task 3)
 - Produces:
   - `sealed interface UiState<out T> { object Loading; data class Success<T>(val data: T); data class Error(val message: String) }` — reused by every ViewModel in later tasks/phases.
-  - `class LiveChannelsPagingSource(repository: ChannelsRepository) : PagingSource<String, LiveChannel>()`
+  - `class LiveChannelsPagingSource(repository: ChannelsRepository) : PagingSource<Int, LiveChannel>()`
   - `class HomeViewModel(repository: ChannelsRepository) : ViewModel() { val liveChannels: Flow<PagingData<LiveChannel>> }`
 
-Official API pagination: `/public/v2/livestreams` uses `cursor` query param. Since Task 4's `LivestreamsPage.nextCursor` is `null` (DTO doesn't carry a cursor field yet), this task's paging source uses **offset-based paging keyed by page index** instead, matching Retrofit's `cursor` param being repurposed as an opaque page token derived from the last-seen item count. This keeps Task 4 unchanged and avoids re-deriving DTO shape mid-phase — a real cursor field can be added to `LivestreamsResponse` in a follow-up without changing this task's paging contract (`PagingSource<String, LiveChannel>` stays the same).
+Pagination key is `Int` (page number), matching `LivestreamsPage.nextPage` from Task 3 — real, working pagination since the endpoint's own page numbers are used directly, no synthetic cursor needed.
 
 - [ ] **Step 1: Write `UiState.kt`**
 
@@ -1138,9 +923,6 @@ import androidx.paging.PagingSource
 import com.codeoxy.kicktv.data.channels.ChannelsRepository
 import com.codeoxy.kicktv.data.channels.LiveChannel
 import com.codeoxy.kicktv.data.channels.LivestreamsPage
-import com.codeoxy.kicktv.network.KickOfficialApi
-import com.codeoxy.kicktv.network.KickWebApi
-import com.codeoxy.kicktv.network.dto.ChannelDto
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -1161,12 +943,12 @@ class LiveChannelsPagingSourceTest {
     )
 
     @Test
-    fun `load returns Page with fetched channels on first page`() = runTest {
+    fun `load returns Page with fetched channels and next key on first page`() = runTest {
         val repository = mockk<ChannelsRepository>()
-        coEvery { repository.getLivestreams(categoryId = null, cursor = null) } returns
-            LivestreamsPage(channels = (1..5).map { channel(it) }, nextCursor = null)
+        coEvery { repository.getLivestreams(page = 1) } returns
+            LivestreamsPage(channels = (1..5).map { channel(it) }, nextPage = 2)
 
-        val source = LiveChannelsPagingSource(repository, categoryId = null)
+        val source = LiveChannelsPagingSource(repository)
 
         val result = source.load(
             PagingSource.LoadParams.Refresh(key = null, loadSize = 5, placeholdersEnabled = false)
@@ -1176,25 +958,28 @@ class LiveChannelsPagingSourceTest {
         val page = result as PagingSource.LoadResult.Page
         assertEquals(5, page.data.size)
         assertEquals("streamer1", page.data.first().slug)
+        assertEquals(2, page.nextKey)
     }
 
     @Test
-    fun `load returns Error result when repository throws`() = runTest {
+    fun `load with a page key requests that page from repository`() = runTest {
         val repository = mockk<ChannelsRepository>()
-        coEvery { repository.getLivestreams(any(), any()) } throws java.io.IOException("network down")
+        coEvery { repository.getLivestreams(page = 3) } returns
+            LivestreamsPage(channels = listOf(channel(30)), nextPage = null)
 
-        val source = LiveChannelsPagingSource(repository, categoryId = null)
+        val source = LiveChannelsPagingSource(repository)
 
         val result = source.load(
-            PagingSource.LoadParams.Refresh(key = null, loadSize = 5, placeholdersEnabled = false)
+            PagingSource.LoadParams.Append(key = 3, loadSize = 5, placeholdersEnabled = false)
         )
 
-        assertTrue(result is PagingSource.LoadResult.Error)
+        assertTrue(result is PagingSource.LoadResult.Page)
+        val page = result as PagingSource.LoadResult.Page
+        assertEquals("streamer30", page.data.first().slug)
+        assertEquals(null, page.nextKey)
     }
 }
 ```
-
-This test needs MockK. Add `mockk = "1.13.13"` to `libs.versions.toml` `[versions]`, `mockk = { module = "io.mockk:mockk", version.ref = "mockk" }` to `[libraries]`, and `testImplementation(libs.mockk)` to `app/app/build.gradle.kts`.
 
 - [ ] **Step 3: Run test to verify it fails**
 
@@ -1213,23 +998,19 @@ import com.codeoxy.kicktv.data.channels.LiveChannel
 
 class LiveChannelsPagingSource(
     private val repository: ChannelsRepository,
-    private val categoryId: Int?,
-) : PagingSource<String, LiveChannel>() {
+) : PagingSource<Int, LiveChannel>() {
 
-    override suspend fun load(params: LoadParams<String>): LoadResult<String, LiveChannel> {
-        return try {
-            val page = repository.getLivestreams(categoryId = categoryId, cursor = params.key)
-            LoadResult.Page(
-                data = page.channels,
-                prevKey = null,
-                nextKey = page.nextCursor,
-            )
-        } catch (e: Exception) {
-            LoadResult.Error(e)
-        }
+    override suspend fun load(params: LoadParams<Int>): LoadResult<Int, LiveChannel> {
+        val page = params.key ?: 1
+        val result = repository.getLivestreams(page = page)
+        return LoadResult.Page(
+            data = result.channels,
+            prevKey = if (page > 1) page - 1 else null,
+            nextKey = result.nextPage,
+        )
     }
 
-    override fun getRefreshKey(state: PagingState<String, LiveChannel>): String? = null
+    override fun getRefreshKey(state: PagingState<Int, LiveChannel>): Int? = null
 }
 ```
 
@@ -1258,13 +1039,13 @@ class HomeViewModelTest {
     @Test
     fun `liveChannels flow emits repository data`() = runTest {
         val repository = mockk<ChannelsRepository>()
-        coEvery { repository.getLivestreams(categoryId = null, cursor = null) } returns
+        coEvery { repository.getLivestreams(page = 1) } returns
             LivestreamsPage(
                 channels = listOf(
                     LiveChannel("a", "Title A", 100, null, "IRL", "a", null),
                     LiveChannel("b", "Title B", 200, null, "Valorant", "b", null),
                 ),
-                nextCursor = null,
+                nextPage = null,
             )
 
         val viewModel = HomeViewModel(repository)
@@ -1276,8 +1057,6 @@ class HomeViewModelTest {
     }
 }
 ```
-
-Add `androidx.paging:paging-testing:3.3.4` as `paging-testing` to `libs.versions.toml`/`build.gradle.kts` (`testImplementation`).
 
 - [ ] **Step 7: Run test to verify it fails**
 
@@ -1308,7 +1087,7 @@ class HomeViewModel @Inject constructor(
 
     val liveChannels: Flow<PagingData<LiveChannel>> = Pager(
         config = PagingConfig(pageSize = 20, enablePlaceholders = false),
-        pagingSourceFactory = { LiveChannelsPagingSource(repository, categoryId = null) },
+        pagingSourceFactory = { LiveChannelsPagingSource(repository) },
     ).flow.cachedIn(viewModelScope)
 }
 ```
@@ -1322,13 +1101,13 @@ Expected: PASS (1 test)
 
 ```bash
 cd "D:\Code\kick-codeoxy-native\app"
-git add app/src/main/kotlin/com/codeoxy/kicktv/feature/home app/src/main/kotlin/com/codeoxy/kicktv/core/ui app/src/test/kotlin/com/codeoxy/kicktv/feature/home app/build.gradle.kts gradle/libs.versions.toml
-git commit -m "Add Home screen paging source and ViewModel"
+git add app/src/main/kotlin/com/codeoxy/kicktv/feature/home app/src/main/kotlin/com/codeoxy/kicktv/core/ui app/src/test/kotlin/com/codeoxy/kicktv/feature/home
+git commit -m "Add Home screen paging source and ViewModel with real page-based pagination"
 ```
 
 ---
 
-## Task 6: Home screen UI — card, grid, focus behavior
+## Task 5: Home screen UI — card, grid, focus behavior
 
 **Files:**
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/core/ui/FocusBorderModifier.kt`
@@ -1336,10 +1115,10 @@ git commit -m "Add Home screen paging source and ViewModel"
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/feature/home/HomeScreen.kt`
 
 **Interfaces:**
-- Consumes: `HomeViewModel.liveChannels` (Task 5), `KickTheme`/`KickColors` (Task 1)
+- Consumes: `HomeViewModel.liveChannels` (Task 4), `KickTheme`/`KickColors` (Task 1)
 - Produces: `@Composable fun HomeScreen(onChannelClick: (String) -> Unit)`, `@Composable fun LiveChannelCard(channel: LiveChannel, onClick: () -> Unit, modifier: Modifier)`, `Modifier.focusBorder()` — reused by Categories/Favorites/Search grids in later phases.
 
-This task is UI-only; no new unit tests (Compose UI is verified via the manual run in Step 4, consistent with the design spec's "test the golden path in a browser/emulator before calling it done" expectation — here, the emulator).
+This task is UI-only; no new unit tests (Compose UI is verified via the manual run in Task 8's Step 5, consistent with the design spec's "test the golden path before calling it done" expectation).
 
 - [ ] **Step 1: Write `FocusBorderModifier.kt`**
 
@@ -1490,8 +1269,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -1540,7 +1317,7 @@ git commit -m "Add Home screen grid UI with border+glow focus indicator"
 
 ---
 
-## Task 7: Channel Profile screen + ViewModel
+## Task 6: Channel Profile screen + ViewModel
 
 **Files:**
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/feature/profile/ProfileViewModel.kt`
@@ -1548,7 +1325,7 @@ git commit -m "Add Home screen grid UI with border+glow focus indicator"
 - Test: `app/app/src/test/kotlin/com/codeoxy/kicktv/feature/profile/ProfileViewModelTest.kt`
 
 **Interfaces:**
-- Consumes: `ChannelsRepository.getChannelDetail` (Task 4), `UiState` (Task 5)
+- Consumes: `ChannelsRepository.getChannelDetail` (Task 3), `UiState` (Task 4)
 - Produces: `class ProfileViewModel(repository: ChannelsRepository) : ViewModel() { val state: StateFlow<UiState<ChannelDetail>>; fun load(slug: String) }` — VOD/Clips tabs are Phase 2, this task shows banner + live status + a "Watch Live" action only.
 
 - [ ] **Step 1: Write the failing test**
@@ -1750,13 +1527,13 @@ git commit -m "Add Channel Profile screen with live status and watch-live action
 
 ---
 
-## Task 8: Basic live player screen (no chat/emotes — Phase 2)
+## Task 7: Basic live player screen (no chat/emotes — Phase 2)
 
 **Files:**
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/feature/player/LivePlayerScreen.kt`
 
 **Interfaces:**
-- Consumes: `playbackUrl: String` (passed via navigation from Task 7's `onWatchLive`)
+- Consumes: `playbackUrl: String` (passed via navigation from Task 6's `onWatchLive`)
 - Produces: `@Composable fun LivePlayerScreen(playbackUrl: String)` — Phase 2 wraps this with the chat overlay described in the design spec without changing this composable's signature.
 
 Uses Media3's `PlayerView` via `AndroidView` since `androidx.tv.material3` doesn't ship a TV-native player composable yet. This mirrors the old Flutter app's Chewie-based live player but with ExoPlayer directly.
@@ -1819,7 +1596,7 @@ git commit -m "Add basic Media3-based live player screen"
 
 ---
 
-## Task 9: Navigation — D-pad rail + NavHost wiring
+## Task 8: Navigation — D-pad rail + NavHost wiring
 
 **Files:**
 - Create: `app/app/src/main/kotlin/com/codeoxy/kicktv/navigation/Destinations.kt`
@@ -1828,7 +1605,7 @@ git commit -m "Add basic Media3-based live player screen"
 - Modify: `app/app/src/main/kotlin/com/codeoxy/kicktv/MainActivity.kt`
 
 **Interfaces:**
-- Consumes: `HomeScreen` (Task 6), `ProfileScreen` (Task 7), `LivePlayerScreen` (Task 8)
+- Consumes: `HomeScreen` (Task 5), `ProfileScreen` (Task 6), `LivePlayerScreen` (Task 7)
 - Produces: `@Composable fun KickNavHost()` — the app's single navigation root, mounted by `MainActivity`. Only Home is wired to a real screen in this phase; Categories/Favorites/Search/Settings rail items navigate to placeholder screens (real screens are Phase 2/3, per the design spec's screen list) — this keeps the rail structurally complete without building ahead of scope.
 
 - [ ] **Step 1: Write `Destinations.kt`**
@@ -2020,13 +1797,14 @@ class MainActivity : ComponentActivity() {
 Run: `cd "D:\Code\kick-codeoxy-native\app" && ./gradlew.bat :app:installDebug`
 
 Then manually, on an Android TV emulator (API 30+, "Android TV (1080p)" AVD) or a real device:
-1. Launch the app — rail appears on the left, Home grid loads (requires valid `CLIENT_ID`/`CLIENT_SECRET` in `NetworkModule.kt` — see Task 3 note; without real credentials the grid will show empty/error state, which is expected until credentials are supplied).
+1. Launch the app — rail appears on the left, Home grid loads live channels from `kick.com/stream/featured-livestreams/tr` (no credentials needed — this should work immediately).
 2. D-pad right into the grid, confirm focus border+glow appears on cards, no scale animation.
-3. Press select on a card — navigates to Channel Profile.
-4. If live, press select on "Canlı İzle" — navigates to the player, video starts.
-5. D-pad left back to rail, navigate to Categories/Favorites/Search/Settings — placeholder text renders, no crash.
+3. Scroll to the bottom of the grid — confirm the next page loads automatically (infinite scroll).
+4. Press select on a card — navigates to Channel Profile.
+5. If live, press select on "Canlı İzle" — navigates to the player, video starts.
+6. D-pad left back to rail, navigate to Categories/Favorites/Search/Settings — placeholder text renders, no crash.
 
-Expected: all steps complete without crash; visual focus indicator matches design spec (border + glow, no scale).
+Expected: all steps complete without crash; visual focus indicator matches design spec (border + glow, no scale); Home grid populates with real data with zero configuration since no credentials are required.
 
 - [ ] **Step 6: Commit**
 
@@ -2041,6 +1819,7 @@ git commit -m "Wire D-pad rail navigation and NavHost across Home, Profile, and 
 ## Self-Review Notes
 
 - **Spec coverage:** This phase covers Home (paginated grid, design spec §Ekranlar), Kanal Profili (banner/avatar/followers/watch-live, VOD+Clips tabs deferred to Phase 2 per user-approved phasing), and a basic Canlı Oynatıcı (chat overlay + emotes deferred to Phase 2, per user's explicit phase-1 scope decision). Kategoriler, Favoriler, Arama, Ayarlar, VOD player, Clip player are Phase 2/3 — rail placeholders only, consistent with "Faz 1: Temel + Ana Sayfa" scope agreed with the user.
+- **No OAuth:** Every network call (Task 2's `KickWebApi`) targets Kick's unauthenticated web endpoints only. No client ID/secret, no token provider, no developer app registration anywhere in this plan — per the user's explicit rejection of the official OAuth API.
 - **Placeholder scan:** No TBD/TODO in code steps; the one deliberate placeholder (`PlaceholderScreen` composable) is intentional scaffolding for out-of-phase rail items, not a shortcut on in-scope work.
-- **Type consistency:** `LiveChannel`, `ChannelDetail`, `LivestreamsPage` defined in Task 4 are used with identical field names through Tasks 5–9. `UiState<T>` defined in Task 5 matches usage in Task 7. `focusBorder()` defined in Task 6 matches usage in Task 9's `NavRail`.
-- **Known follow-up (not a gap in this phase):** `LivestreamsPage.nextCursor` is hardcoded `null` in Task 4 since the official API's cursor field isn't in the minimal DTO — real pagination requires extending `LivestreamsResponse` with the cursor field once its exact JSON key is confirmed against a live API response (Task 3's DTO comment flags this). Phase 1's grid will show only the first page of results until that follow-up lands; this is an explicit, documented limitation, not a silent gap.
+- **Type consistency:** `LiveChannel`, `ChannelDetail`, `LivestreamsPage` defined in Task 3 are used with identical field names through Tasks 4–8. `UiState<T>` defined in Task 4 matches usage in Task 6. `focusBorder()` defined in Task 5 matches usage in Task 8's `NavRail`.
+- **Pagination is real, not deferred:** Unlike an official-API cursor that wasn't in scope for a minimal DTO, this endpoint's `next_page_url` gives a real page number directly (`extractPageNumber` in Task 3), so `LiveChannelsPagingSource` (Task 4) supports genuine infinite scroll from the first commit — no follow-up needed.
