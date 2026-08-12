@@ -58,7 +58,7 @@ Sol D-pad rail (daralır/genişler, Android TV Home tarzı), 5 öğe:
 
 | Ekran | İçerik |
 |---|---|
-| **Ana Sayfa** | Sonsuz kaydırmalı canlı yayın grid'i (`/public/v2/livestreams`, cursor pagination). Kart: thumbnail, CANLI rozeti, izleyici sayısı, yayıncı avatarı+adı, başlık, kategori. |
+| **Ana Sayfa** | Sonsuz kaydırmalı canlı yayın grid'i (`stream/featured-livestreams/{lang}`, Laravel-tarzı sayfalama). Kart: thumbnail, CANLI rozeti, izleyici sayısı, yayıncı avatarı+adı, başlık, kategori. |
 | **Kategoriler** | Grid: kategori kapak görseli + isim + toplam izleyici. Tıklanınca → o kategoride canlı olanların sonsuz kaydırmalı grid'i. |
 | **Favoriler** | Yerel DataStore listesi. Açılışta her kanalın canlı durumu taze çekilir; canlı olanlar üstte, offline olanlar altta gruplanır. |
 | **Arama** | D-pad ekran klavyesi (A-Z + boşluk/sil/onay) + sonuç grid'i (kanal + canlı rozeti). |
