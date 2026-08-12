@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Android TV only — no phone/tablet layouts, no touch-specific UI. `minSdk 21` (Android TV baseline), `targetSdk` latest stable.
+- Android TV only — no phone/tablet layouts, no touch-specific UI. `minSdk 23` (raised from an initial 21 during Task 1 — androidx.tv:tv-material/tv-foundation require API 23 minimum), `targetSdk` latest stable.
 - Every screen must be fully D-pad navigable — no element that only responds to touch/click without a focus state.
 - Focus indicator is border + glow only — **no scale/transform animation** (perf constraint for low-RAM TV boxes), per design spec.
 - Colors are fixed tokens from the design spec: background `#0B0E0F`, surface `#14171A`, elevated surface `#1E2225`, accent `#53FC18`, accent-on-text `#0B0E0F`, text primary `#F5F5F5`, text secondary `#9BA1A6`, live-red `#FF3B30`.
