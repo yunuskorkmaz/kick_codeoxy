@@ -1,0 +1,101 @@
+# Kick Codeoxy — Android TV Native Yeniden Yazım Tasarımı
+
+**Tarih:** 2026-08-12
+**Durum:** Onaylandı
+
+## Bağlam
+
+Mevcut `kick_codeoxy` uygulaması Flutter ile yazılmış, Android TV (Leanback) hedefli, Kick.com'un genel/gizli web endpoint'lerini kullanan bir istemci. 3 sekmeli yapı (Canlı / Takip Edilenler / Arama), yerel favoriler (Kick hesabına giriş yok), basit bir video oynatıcı içeriyor.
+
+Bu doküman, uygulamanın **sadece Android TV** hedefli, **native Kotlin** ile, performans ve düşük RAM cihazlar önceliğiyle sıfırdan yeniden yazımının tasarımını kapsar. Görsel tasarım tamamen yenileniyor; mevcut Flutter tasarımı referans/kısıt değildir.
+
+## Mimari ve Teknoloji Yığını
+
+- **Platform:** Sadece Android TV, native Kotlin
+- **UI:** Jetpack Compose for TV
+- **Mimari desen:** MVVM + Repository — `ViewModel` + `StateFlow`, ekran/domain başına repository (Channels, Categories, Clips, Favorites)
+- **Ağ:** Retrofit + OkHttp
+  - Resmi API (`/public/v2/*`): OAuth2.1 App Access Token (client-credentials, login gerektirmez)
+  - Gizli endpoint'ler (`/api/v1,v2/*`): doğrudan HTTP, hata toleranslı (Kick tarafından habersiz değiştirilebilir)
+- **Görsel yükleme:** Coil, düşük RAM cihazlar için bellek cache limiti ayarlı
+- **Video oynatıcı:** Media3 (ExoPlayer), HLS (m3u8)
+- **Yerel depolama:** DataStore (Favoriler, Ayarlar)
+- **Sayfalama:** Paging 3, cursor-based
+- **Chat:** OkHttp WebSocket ile Pusher protokolüne bağlanma (public app key: `32cbd69e4b950bf97679`, salt-okunur, login gerekmiyor)
+
+## API Kaynakları (doğrulandı)
+
+| Kaynak | Endpoint | Auth | Kullanım |
+|---|---|---|---|
+| Resmi | `GET /public/v2/livestreams` | AppAccessToken | Ana sayfa, kategori bazlı canlı listesi (kategori+dil filtre, cursor pagination) |
+| Resmi | `GET /public/v2/categories` | AppAccessToken | Kategori listesi + arama |
+| Gizli | `GET /api/v2/channels/{channel}/videos/latest` | Yok | VOD/geçmiş yayın listesi |
+| Gizli | `GET /api/v2/channels/{channel}/clips`, `/api/v2/clips/{clip}` | Yok | Clip listesi + oynatma |
+| Gizli | `GET /api/v1/channels/{slug}` | Yok | Kanal detayı, banner, playbackUrl, takipçi sayısı |
+| Gizli | `GET /api/v1/video/{uuid}` | Yok | VOD kaynak (source) URL'si |
+| Gizli | `GET /api/search?searched_word=` | Yok | Arama |
+| Pusher WS | `wss://ws-us2.pusher.com` | Public key (login yok) | Canlı chat mesajları (salt-okunur) |
+
+Not: Resmi API'de VOD listesi ve `followers_count` yok — bu ikisi için gizli endpoint'lere bağımlıyız. Kalite/bitrate seçimi ayrı bir API gerektirmiyor; `playback_url`/`source` standart HLS master playlist olduğundan Media3 varyantları otomatik çözer.
+
+## Navigasyon
+
+Sol D-pad rail (daralır/genişler, Android TV Home tarzı), 5 öğe:
+
+1. 🏠 Ana Sayfa
+2. 📂 Kategoriler
+3. ⭐ Favoriler
+4. 🔍 Arama
+5. ⚙️ Ayarlar
+
+## Ekranlar
+
+| Ekran | İçerik |
+|---|---|
+| **Ana Sayfa** | Sonsuz kaydırmalı canlı yayın grid'i (`/public/v2/livestreams`, cursor pagination). Kart: thumbnail, CANLI rozeti, izleyici sayısı, yayıncı avatarı+adı, başlık, kategori. |
+| **Kategoriler** | Grid: kategori kapak görseli + isim + toplam izleyici. Tıklanınca → o kategoride canlı olanların sonsuz kaydırmalı grid'i. |
+| **Favoriler** | Yerel DataStore listesi. Açılışta her kanalın canlı durumu taze çekilir; canlı olanlar üstte, offline olanlar altta gruplanır. |
+| **Arama** | D-pad ekran klavyesi (A-Z + boşluk/sil/onay) + sonuç grid'i (kanal + canlı rozeti). |
+| **Kanal Profili** | Banner, avatar, kullanıcı adı, takipçi sayısı, Favorilere Ekle/Çıkar, canlıysa "Canlı İzle", **Clip'ler** sekmesi, **Geçmiş Yayınlar** sekmesi (VOD grid). |
+| **Canlı Oynatıcı** | Media3 tam ekran + chat overlay (aç/kapat, varsayılan Ayarlar'dan gelir). |
+| **VOD Oynatıcı** | Media3 + progresif seek. |
+| **Clip Oynatıcı** | Kısa video oynatma. |
+| **Ayarlar** | Varsayılan chat aç/kapat, favori sıralama tercihi. |
+
+## Görsel Tasarım / Tema
+
+**Renk paleti:**
+- Zemin: `#0B0E0F` (ana), `#14171A` (kart/yüzey), `#1E2225` (rail, dialog)
+- Vurgu: `#53FC18` (Kick yeşili — focus, CANLI rozeti, aktif sekme)
+- Metin: `#F5F5F5` (birincil), `#9BA1A6` (ikincil/meta)
+
+**Derinlik:** Zemin katmanları birbirinden hafif ayrışan gri tonları + kart üstünde thumbnail okunabilirliği için alttan yukarı hafif gradient.
+
+**Focus davranışı (performans önceliği, scale animasyonu yok):**
+- Seçili kart: 2dp `#53FC18` kenarlık + hafif `drawBehind` glow (blur/shader değil)
+- Geçiş: 100-120ms alpha animasyonu
+
+**Kart tasarımı:** Thumbnail üstünde CANLI + izleyici rozetleri (`#53FC18` zemin, siyah metin), artırılmış köşe yarıçapı, güçlendirilmiş tipografi hiyerarşisi (başlık 16sp+ > kanal adı > kategori 13sp+).
+
+**Tipografi:** Sistem fontu (Roboto), TV mesafeli okuma için taban boyutlar büyütülmüş.
+
+## Yeni Özellikler
+
+**Clip'ler:** Kanal profilinde sekme, `/api/v2/channels/{channel}/clips` ile liste, Media3 ile oynatım. Gizli endpoint olduğundan hata toleranslı — veri gelmezse sekme sessizce gizlenir.
+
+**Canlı chat overlay:** Canlı oynatıcıda sağda kayan salt-okunur mesaj listesi, uzaktan kumanda tuşuyla aç/kapat. WebSocket bağlantısı sadece oynatıcı ekranı açıkken kurulur/kapanır (pil/bant genişliği tasarrufu). Bağlantı koparsa sessizce yeniden dener.
+
+**VOD progresif seek:** Tek tık = 10sn, art arda tıklamalarda adım büyür (10→30→60→120sn), 1.5sn duraklamada sayaç sıfırlanır.
+
+## Kapsam Dışı (gelecek fikri)
+
+- **VOD içi kategori zaman damgası (chapter markers):** Kick API'sinde bu veri doğrulanmış şekilde yok (ne resmi ne gizli endpoint'lerde). İleride 3. parti/community bir kaynak bulunursa değerlendirilebilir.
+- **Kick hesabıyla gerçek OAuth login / resmi takip listesi:** Kapsam dışı — favoriler yerel kalıyor.
+
+## Veri Akışı ve Hata Yönetimi
+
+Repository → ViewModel (`StateFlow<Loading/Success/Error>`) → Compose ekranı `collectAsState` ile dinler.
+
+- Ağ hatası → yeniden dene butonu + kısa mesaj (mevcut Flutter'daki sessiz `catch(e){}` davranışı kaldırılıyor)
+- Görsel yüklenemezse → placeholder
+- Boş sonuç (favori/arama/clip yok) → boş durum mesajı + yönlendirme aksiyonu
