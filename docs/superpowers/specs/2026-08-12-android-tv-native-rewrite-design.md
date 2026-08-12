@@ -15,8 +15,8 @@ Bu doküman, uygulamanın **sadece Android TV** hedefli, **native Kotlin** ile, 
 - **UI:** Jetpack Compose for TV
 - **Mimari desen:** MVVM + Repository — `ViewModel` + `StateFlow`, ekran/domain başına repository (Channels, Categories, Clips, Favorites)
 - **Ağ:** Retrofit + OkHttp
-  - Resmi API (`/public/v2/*`): OAuth2.1 App Access Token (client-credentials, login gerektirmez)
-  - Gizli endpoint'ler (`/api/v1,v2/*`): doğrudan HTTP, hata toleranslı (Kick tarafından habersiz değiştirilebilir)
+  - Sadece gizli/genel web endpoint'leri (`/api/v1,v2/*`, `/stream/*`) kullanılıyor — resmi OAuth API (`/public/v2/*`) kapsam dışı bırakıldı (developer app kaydı/credential yönetimi istenmiyor)
+  - Tüm istekler credential'sız, doğrudan HTTP, hata toleranslı (Kick tarafından habersiz değiştirilebilir; bu risk artık tüm veri kaynağı için geçerli)
 - **Görsel yükleme:** Coil, düşük RAM cihazlar için bellek cache limiti ayarlı
 - **Video oynatıcı:** Media3 (ExoPlayer), HLS (m3u8)
 - **Yerel depolama:** DataStore (Favoriler, Ayarlar)
@@ -27,8 +27,9 @@ Bu doküman, uygulamanın **sadece Android TV** hedefli, **native Kotlin** ile, 
 
 | Kaynak | Endpoint | Auth | Kullanım |
 |---|---|---|---|
-| Resmi | `GET /public/v2/livestreams` | AppAccessToken | Ana sayfa, kategori bazlı canlı listesi (kategori+dil filtre, cursor pagination) |
-| Resmi | `GET /public/v2/categories` | AppAccessToken | Kategori listesi + arama |
+| Gizli | `GET kick.com/stream/featured-livestreams/{lang}` | Yok | Ana sayfa canlı yayın listesi (Laravel-tarzı sayfalama: `current_page`/`next_page_url`) |
+| Gizli | `GET /api/v1/categories` | Yok | Kategori listesi |
+| Gizli | `GET /api/v1/categories/{category}` | Yok | Kategori detayı + o kategoride canlı olan kanallar |
 | Gizli | `GET /api/v2/channels/{channel}/videos/latest` | Yok | VOD/geçmiş yayın listesi |
 | Gizli | `GET /api/v2/channels/{channel}/clips`, `/api/v2/clips/{clip}` | Yok | Clip listesi + oynatma |
 | Gizli | `GET /api/v1/channels/{slug}` | Yok | Kanal detayı, banner, playbackUrl, takipçi sayısı |
@@ -39,7 +40,7 @@ Bu doküman, uygulamanın **sadece Android TV** hedefli, **native Kotlin** ile, 
 | Gizli | `GET api/v1/{channel}/chatroom` / `api/v2/channels/{channel}/chatroom` | Yok | Chatroom ID (Pusher kanalına bağlanmak için gerekli) |
 | Pusher WS | `wss://ws-us2.pusher.com` | Public key (login yok) | Canlı chat mesajları (salt-okunur) |
 
-Not: Resmi API'de VOD listesi ve `followers_count` yok — bu ikisi için gizli endpoint'lere bağımlıyız. Kalite/bitrate seçimi ayrı bir API gerektirmiyor; `playback_url`/`source` standart HLS master playlist olduğundan Media3 varyantları otomatik çözer.
+Not: Resmi OAuth API (`/public/v2/*`) kapsam dışı — kullanıcı developer app kaydı/credential yönetimi istemiyor. Tüm veri gizli/genel web endpoint'lerinden geliyor; bu, tüm veri kaynağı için "Kick habersiz değiştirebilir" riskini taşıdığı anlamına gelir — repository katmanı bunu hata-toleranslı ele almalı. Kalite/bitrate seçimi ayrı bir API gerektirmiyor; `playback_url`/`source` standart HLS master playlist olduğundan Media3 varyantları otomatik çözer.
 
 **Kaynak doğrulama (2026-08-12):** `fb-sean/kick-website-endpoints`, `Bukk94/KickLib` (C#, aynı endpoint'leri modelliyor — emote/poll/leaderboard/chatroom event desteği çapraz doğrulandı), `cibere/kick.py` (global+per-streamer emote desteğini doğruluyor). Resmi `KickEngineering/KickDevDocs`'ta webhook event'leri (`livestream.status.updated` vb.) mevcut ama bunlar sunucu tarafına push edilir — native TV istemcisi tek başına dinleyemez, kapsam dışı. `sarperavci/kick-unofficial-api` kendi Cloudflare-bypass proxy sunucusu gerektiriyor, istemciden doğrudan kullanılamaz, kapsam dışı. Poll (`api/v2/channels/{channel}/polls`) ve leaderboard/top-gifter (`api/v2/channels/{channel}/leaderboards`) endpoint'leri doğrulandı ama kapsamda değil (kullanıcı tercihi).
 
