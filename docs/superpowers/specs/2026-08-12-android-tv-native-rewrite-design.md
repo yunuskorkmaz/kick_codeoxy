@@ -34,9 +34,14 @@ Bu doküman, uygulamanın **sadece Android TV** hedefli, **native Kotlin** ile, 
 | Gizli | `GET /api/v1/channels/{slug}` | Yok | Kanal detayı, banner, playbackUrl, takipçi sayısı |
 | Gizli | `GET /api/v1/video/{uuid}` | Yok | VOD kaynak (source) URL'si |
 | Gizli | `GET /api/search?searched_word=` | Yok | Arama |
+| Gizli | `GET emotes/{channel}` | Yok | Kanala özel + global emote listesi (chat overlay) |
+| Gizli | `GET api/v1/channels/{channel}/livestream`, `current-viewers` | Yok | Anlık izleyici sayısı (polling) |
+| Gizli | `GET api/v1/{channel}/chatroom` / `api/v2/channels/{channel}/chatroom` | Yok | Chatroom ID (Pusher kanalına bağlanmak için gerekli) |
 | Pusher WS | `wss://ws-us2.pusher.com` | Public key (login yok) | Canlı chat mesajları (salt-okunur) |
 
 Not: Resmi API'de VOD listesi ve `followers_count` yok — bu ikisi için gizli endpoint'lere bağımlıyız. Kalite/bitrate seçimi ayrı bir API gerektirmiyor; `playback_url`/`source` standart HLS master playlist olduğundan Media3 varyantları otomatik çözer.
+
+**Kaynak doğrulama (2026-08-12):** `fb-sean/kick-website-endpoints`, `Bukk94/KickLib` (C#, aynı endpoint'leri modelliyor — emote/poll/leaderboard/chatroom event desteği çapraz doğrulandı), `cibere/kick.py` (global+per-streamer emote desteğini doğruluyor). Resmi `KickEngineering/KickDevDocs`'ta webhook event'leri (`livestream.status.updated` vb.) mevcut ama bunlar sunucu tarafına push edilir — native TV istemcisi tek başına dinleyemez, kapsam dışı. `sarperavci/kick-unofficial-api` kendi Cloudflare-bypass proxy sunucusu gerektiriyor, istemciden doğrudan kullanılamaz, kapsam dışı. Poll (`api/v2/channels/{channel}/polls`) ve leaderboard/top-gifter (`api/v2/channels/{channel}/leaderboards`) endpoint'leri doğrulandı ama kapsamda değil (kullanıcı tercihi).
 
 ## Navigasyon
 
@@ -83,7 +88,9 @@ Sol D-pad rail (daralır/genişler, Android TV Home tarzı), 5 öğe:
 
 **Clip'ler:** Kanal profilinde sekme, `/api/v2/channels/{channel}/clips` ile liste, Media3 ile oynatım. Gizli endpoint olduğundan hata toleranslı — veri gelmezse sekme sessizce gizlenir.
 
-**Canlı chat overlay:** Canlı oynatıcıda sağda kayan salt-okunur mesaj listesi, uzaktan kumanda tuşuyla aç/kapat. WebSocket bağlantısı sadece oynatıcı ekranı açıkken kurulur/kapanır (pil/bant genişliği tasarrufu). Bağlantı koparsa sessizce yeniden dener.
+**Canlı chat overlay:** Canlı oynatıcıda sağda kayan salt-okunur mesaj listesi, uzaktan kumanda tuşuyla aç/kapat. WebSocket bağlantısı sadece oynatıcı ekranı açıkken kurulur/kapanır (pil/bant genişliği tasarrufu). Bağlantı koparsa sessizce yeniden dener. Mesajlarda kanal emote'ları (`emotes/{channel}`) metin yerine görsel olarak render edilir (Coil ile küçük boyutta yüklenir); global emote'lar da desteklenir.
+
+**Canlı izleyici sayacı:** Canlı oynatıcıda izleyici sayısı periyodik polling ile (ör. 30sn) güncellenir — ayrı bir websocket açmaya gerek yok, mevcut `current-viewers`/`livestream` endpoint'i yeterli.
 
 **VOD progresif seek:** Tek tık = 10sn, art arda tıklamalarda adım büyür (10→30→60→120sn), 1.5sn duraklamada sayaç sıfırlanır.
 
@@ -91,6 +98,9 @@ Sol D-pad rail (daralır/genişler, Android TV Home tarzı), 5 öğe:
 
 - **VOD içi kategori zaman damgası (chapter markers):** Kick API'sinde bu veri doğrulanmış şekilde yok (ne resmi ne gizli endpoint'lerde). İleride 3. parti/community bir kaynak bulunursa değerlendirilebilir.
 - **Kick hesabıyla gerçek OAuth login / resmi takip listesi:** Kapsam dışı — favoriler yerel kalıyor.
+- **Aktif anket (poll) göstergesi:** `api/v2/channels/{channel}/polls` doğrulandı, kullanıcı tercihiyle kapsam dışı bırakıldı.
+- **Top Gifters/leaderboard:** `api/v2/channels/{channel}/leaderboards` doğrulandı, kullanıcı tercihiyle kapsam dışı bırakıldı.
+- **Push bildirimleri (yeni yayın başladı vb.):** Resmi API webhook destekliyor ama sunucu tarafı gerektiriyor (Kick sizin backend'inize POST atar) — tek başına native istemci ile yapılamaz, kapsam dışı.
 
 ## Veri Akışı ve Hata Yönetimi
 
