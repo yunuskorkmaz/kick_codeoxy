@@ -1,12 +1,19 @@
 # kick_codeoxy
 
-Kick yayınlarını Android TV'de izlemek için Flutter ile yazılmış resmi olmayan istemci. Kick ile bağlantısı yoktur; belgelenmemiş web uç noktalarını kullanır, bu yüzden haber vermeden bozulabilir.
+Kick yayınlarını Android TV'de izlemek için Flutter ile yazılmış resmi olmayan istemci.
 
-- **Canlı:** öne çıkan Türkçe yayınlar
-- **Takip Edilenler:** cihazda saklanan kanal listesi
-- **Arama:** kanal arama
+## Özellikler
 
-## Kurulum
+- Öne çıkan Türkçe canlı yayınlar
+- Cihazda saklanan takip listesi
+- Kanal arama
+- Canlı yayın ve video oynatma; oynatırken ekran kapanmaz
+
+## Teknolojiler
+
+Flutter, Dart, video_player, chewie, http, shared_preferences, wakelock_plus.
+
+## Kurulum ve çalıştırma
 
 Flutter SDK (Dart >= 3.3.4) gerekir.
 
@@ -15,15 +22,15 @@ flutter pub get
 flutter run
 ```
 
+## Test
+
+`test/widget_test.dart` Flutter şablonundan kalmadır; uygulamayı sınamaz.
+
 ## Ekran görüntüsü
 
-<!-- docs/screenshot.png ya da GIF ekleyin: ![Ekran görüntüsü](docs/screenshot.png) -->
+<!-- ![Ekran görüntüsü](docs/screenshot.png) -->
 _Eklenecek._
 
-## Teknolojiler
+## Durum ve lisans
 
-Flutter, Dart, video_player, chewie, http, shared_preferences, wakelock_plus.
-
-## Lisans
-
-Bu repoda lisans dosyası yok.
+Kick ile bağlantısı yoktur; belgelenmemiş uç noktaları kullandığı için bozulabilir. Lisans dosyası yok.
